@@ -449,19 +449,19 @@
 
     const map = {};
     let duplicates = 0, malformed = 0;
-    const re = /^([A-Z]{3}-\d{2})\s+(\d+)\s+([CP])\s+(.+)$/;
+    const re = /^([A-Z]{3}-\d{2})\s+([\d,]+)\s+([CP])(?:\s+|\s*\|\s*)(.+)$/;
     for (const rawLine of body.split(/\r?\n/)) {
       const s = rawLine.trim();
       if (!s) continue;
       const m = s.match(re);
       if (!m) continue;
-      const toks = m[4].trim().split(/\s+/);
-      if (toks.length < 17) { malformed++; continue; }
+      const toks = m[4].replace(/\|/g, " ").replace(/\*+/g, " ").replace(/\+\s+(?=[\d,])/g, "+").trim().split(/\s+/).filter(Boolean);
+      if (toks.length !== 17) { malformed++; continue; }
       try {
         const item = {
           date: dateStr,
           month: m[1].toUpperCase(),
-          strike: parseInt(m[2], 10),
+          strike: parseInt(m[2].replace(/,/g, ""), 10),
           type: m[3].toUpperCase(),
           oqp: parseNumJS(toks[8]),
           iv: parseNumJS(toks[10]),

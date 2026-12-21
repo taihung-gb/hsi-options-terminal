@@ -27,7 +27,7 @@ MONTH_MAP = {
 }
 NUM_TO_MONTH = {v: k for k, v in MONTH_MAP.items()}
 
-CONTRACT_LINE_RE = re.compile(r"^([A-Z]{3}-\d{2})\s+(\d+)\s+([CP])\s+(.+)$")
+CONTRACT_LINE_RE = re.compile(r"^([A-Z]{3}-\d{2})\s+([\d,]+)\s+([CP])(?:\s+|\s*\|\s*)(.+)$")
 
 
 def now_hkt() -> datetime:
@@ -226,10 +226,10 @@ def parse_hkex_report_text(raw_text: str) -> Tuple[List[Dict[str, Any]], Dict[st
             continue
         total_candidate_lines += 1
         month = m.group(1).upper()
-        strike = int(m.group(2))
+        strike = int(m.group(2).replace(",", ""))
         opt_type = m.group(3).upper()
-        rest_tokens = m.group(4).split()
-        if len(rest_tokens) < 17:
+        rest_tokens = re.sub(r"\+\s+(?=[\d,])", "+", re.sub(r"\*+", " ", m.group(4).replace("|", " "))).split()
+        if len(rest_tokens) != 17:
             malformed += 1
             continue
         try:
