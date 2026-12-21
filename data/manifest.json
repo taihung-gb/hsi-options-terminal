@@ -6,7 +6,7 @@
       "next_month": "JAN-27",
       "implied_spot": 22089.0,
       "source": "hkex",
-      "fetched_at": "2026-12-21 20:25:14 HKT",
+      "fetched_at": "2026-12-21 20:37:24 HKT",
       "report_status": "最終版 (Final)",
       "spot_method": "parity",
       "atm_parity_spot": 22054.0,
@@ -19,7 +19,7 @@
       "next_month": "JAN-27",
       "implied_spot": 21872.0,
       "source": "hkex",
-      "fetched_at": "2026-12-21 20:25:14 HKT",
+      "fetched_at": "2026-12-21 20:37:25 HKT",
       "report_status": "最終版 (Final)",
       "spot_method": "parity",
       "atm_parity_spot": 21854.0,
@@ -32,7 +32,7 @@
       "next_month": "JAN-27",
       "implied_spot": 21876.0,
       "source": "hkex",
-      "fetched_at": "2026-12-21 20:25:14 HKT",
+      "fetched_at": "2026-12-21 20:37:25 HKT",
       "report_status": "最終版 (Final)",
       "spot_method": "parity",
       "atm_parity_spot": 21876.0,
@@ -327,5 +327,5 @@
     }
   ],
   "count": 25,
-  "updated_at": "2026-12-21 20:25:17 HKT"
+  "updated_at": "2026-12-21 20:37:26 HKT"
 }
