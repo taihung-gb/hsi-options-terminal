@@ -6,8 +6,8 @@
       "next_month": "JAN-27",
       "implied_spot": 22201.0,
       "source": "hkex",
-      "fetched_at": "2026-12-21 21:28:35 HKT",
-      "report_status": "HKEX每日市場報告（未標明初步/最終）",
+      "fetched_at": "2026-12-21 23:02:23 HKT",
+      "report_status": "最終版 (Final)",
       "spot_method": "parity",
       "atm_parity_spot": 22200.0,
       "parity_sample_count": 7,
@@ -19,7 +19,7 @@
       "next_month": "JAN-27",
       "implied_spot": 22048.0,
       "source": "hkex",
-      "fetched_at": "2026-12-21 21:28:35 HKT",
+      "fetched_at": "2026-12-21 23:02:23 HKT",
       "report_status": "最終版 (Final)",
       "spot_method": "parity",
       "atm_parity_spot": 22049.0,
@@ -32,7 +32,7 @@
       "next_month": "JAN-27",
       "implied_spot": 21923.0,
       "source": "hkex",
-      "fetched_at": "2026-12-21 21:28:36 HKT",
+      "fetched_at": "2026-12-21 23:02:23 HKT",
       "report_status": "最終版 (Final)",
       "spot_method": "parity",
       "atm_parity_spot": 21923.0,
@@ -262,5 +262,5 @@
     }
   ],
   "count": 20,
-  "updated_at": "2026-12-21 21:28:47 HKT"
+  "updated_at": "2026-12-21 23:02:25 HKT"
 }
