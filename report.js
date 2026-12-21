@@ -14,7 +14,7 @@ window.HSIReport = (function () {
     return `- **${label}**：${Q.fmtInt(wall.strike)}（OI ${Q.fmtInt(wall.oi)} 張，增減 ${Q.fmtSigned(wall.oi_change)} 張，距現價 ${Q.fmtSigned(dist)} 點）`;
   }
 
-  function buildPostMarketReport(snapshot, uoaData, state, includeLayerB = true) {
+  function buildPostMarketReport(snapshot, uoaData, state, includeLayerB = true, ivRankInfo = null) {
     if (!snapshot || !snapshot.contracts || !snapshot.contracts.length) {
       return { markdown: "尚無已載入數據，未能生成盤後報告。", html: "<p>尚無已載入數據，未能生成盤後報告。</p>" };
     }
@@ -198,8 +198,10 @@ window.HSIReport = (function () {
         } else {
           const deep = Q.computeDeepEv(top, paritySpot, scanRes.expectedMove.T, state.shift, state.ivAdjPp, state.multiplier);
           const rob = Q.computeRobustness(top, leaders, paritySpot, scanRes.expectedMove.T, state.shift, state.ivAdjPp);
+          const bePopStr = `打和POP ${Q.fmtPct(top.breakevenPop)}（邊際 ${Q.fmtSigned((deep.scenPop - top.breakevenPop) * 100, 1)}pp）`;
+          const tp50Str = !top.isBuyer && top.takeProfit50Pts !== null ? `｜50%止盈平倉價 ${Q.fmtNum(top.takeProfit50Pts, 1)}點` : "";
           lines.push(
-            `- **${meta.name}**（篩選 ${scanRes.strategies[k].filtered.length}/${scanRes.strategies[k].allCount}）：${Q.describeSpreadLabel(top)}（闊 ${top.width}）｜淨價 ${Q.fmtNum(top.net, 1)}｜風險 ${Q.fmtNum(top.maxRisk, 1)}／盈 ${Q.fmtNum(top.maxProfit, 1)}（R/R ${Q.fmtNum(top.rr, 2)}）｜POP ${Q.fmtPct(top.pop)}｜性價比 ${Q.fmtValue(top.adjValue)}｜EV ${Q.fmtSigned(deep.evPts, 1)}點（${Q.fmtSignedPct(deep.evRiskPct)}）｜穩健性 ${rob.badge}`
+            `- **${meta.name}**（篩選 ${scanRes.strategies[k].filtered.length}/${scanRes.strategies[k].allCount}）：${Q.describeSpreadLabel(top)}（闊 ${top.width}）｜淨價 ${Q.fmtNum(top.net, 1)}｜風險 ${Q.fmtNum(top.maxRisk, 1)}／盈 ${Q.fmtNum(top.maxProfit, 1)}（R/R ${Q.fmtNum(top.rr, 2)}）｜POP ${Q.fmtPct(top.pop)}／${bePopStr}｜性價比 ${Q.fmtValue(top.adjValue)}｜EV ${Q.fmtSigned(deep.evPts, 1)}點（${Q.fmtSignedPct(deep.evRiskPct)}）｜穩健性 ${rob.badge}${tp50Str}`
           );
         }
       });
@@ -223,6 +225,37 @@ window.HSIReport = (function () {
       lines.push(`- **前一日 IV 對照**：${uoaData && uoaData.prev_date ? "可對照前一日 " + uoaData.prev_date : "未能核實（缺前一日快照）"}`);
       lines.push(`- **即時 Bid/Ask 買賣差價**：未能核實（HKEX 盤後報告僅含 O.Q.P. 結算價）`);
       lines.push(`- **到期日口徑**：估算值（最後營業日前一個營業日，未扣香港公眾假期）`);
+
+      // B6. IV Rank & Buyer/Seller Selector Summary
+      lines.push(`### 【增強版】6. IV Rank 與買方／賣方決策選擇器（月份：${scanMonth}）`);
+      if (ivRankInfo) {
+        const rangeTag =
+          ivRankInfo.sourceMode === "manual_52w"
+            ? `自訂 52 週區間 ${Q.fmtNum(ivRankInfo.lowIv, 1)}%–${Q.fmtNum(ivRankInfo.highIv, 1)}%`
+            : `實測 ${ivRankInfo.sampleDays} 日區間 ${ivRankInfo.lowIv !== null ? Q.fmtNum(ivRankInfo.lowIv, 1) + "%–" + Q.fmtNum(ivRankInfo.highIv, 1) + "%" : "未能核實"}${ivRankInfo.isFullYear ? "（滿年期樣本）" : "（未滿 1 年，隨每日累積擴充）"}`;
+        const rankStr = ivRankInfo.ivRank !== null ? `${Q.fmtNum(ivRankInfo.ivRank, 1)}%` : "未能核實";
+        const pctStr = ivRankInfo.ivPercentile !== null ? `${Q.fmtNum(ivRankInfo.ivPercentile, 1)}%` : "未能核實";
+        lines.push(`- **ATM IV ／ IV Rank ／ IV Percentile**：${ivRankInfo.currentIv !== null ? Q.fmtNum(ivRankInfo.currentIv, 1) + "%" : "未能核實"} ／ **${rankStr}** ／ ${pctStr}（${rangeTag}）`);
+        lines.push(`- **IV 買賣方偏好**：${ivRankInfo.sideLabel}`);
+      } else {
+        lines.push(`- **IV Rank**：未能核實（尚未累積足夠歷史 IV 樣本）`);
+      }
+      const selRes = Q.evaluateSelector(scanRes, paritySpot, ivRankInfo, {
+        direction: state.selectorDirection || "neutral",
+        sideOverride: state.selectorSide || "auto",
+        shift: state.shift,
+        ivAdjPp: state.ivAdjPp,
+        multiplier: state.multiplier,
+      });
+      lines.push(`- **選擇器設定與結論**：方向 **${selRes.directionLabel}** × 模式 **${selRes.sideModeLabel}** → ${selRes.verdictTitle}`);
+      if (selRes.passed.length) {
+        const p0 = selRes.passed[0];
+        lines.push(
+          `- **雙重把關首選（情景POP ≥ 打和POP 且 EV > 0）**：${p0.meta.name} ${Q.describeSpreadLabel(p0.spread)}｜情景 POP ${Q.fmtPct(p0.deep.scenPop)} vs 打和 POP ${Q.fmtPct(p0.spread.breakevenPop)}（邊際 ${Q.fmtSigned(p0.scenPopEdge * 100, 1)}pp）｜EV ${Q.fmtSigned(p0.deep.evPts, 1)}點（${Q.fmtSignedPct(p0.deep.evRiskPct)}）｜穩健性 ${p0.rob.badge}`
+        );
+      } else {
+        lines.push(`- **雙重把關結果**：${selRes.verdictReason}`);
+      }
     }
 
     const markdown = lines.join("\n");
@@ -316,7 +349,7 @@ window.HSIReport = (function () {
       `總最大風險：${Q.fmtHKD(totalRisk)}｜總最大盈利：${Q.fmtHKD(totalProfit)}`,
       `------------------------------------------------`,
       `打和點：${Q.fmtInt(spread.breakeven)}（${distLabel} ${Q.fmtSigned(spread.beDistPts, 0)} 點${sdStr}）`,
-      `POP：${Q.fmtPct(spread.pop)}｜R/R：${Q.fmtNum(spread.rr, 2)}｜調整後性價比：${Q.fmtValue(spread.adjValue)}`,
+      `POP：${Q.fmtPct(spread.pop)}｜打和所需 POP：${Q.fmtPct(spread.breakevenPop)}（市場邊際 ${Q.fmtSigned(spread.popEdge * 100, 1)}pp／情景邊際 ${Q.fmtSigned((deep.scenPop - spread.breakevenPop) * 100, 1)}pp）｜R/R：${Q.fmtNum(spread.rr, 2)}｜調整後性價比：${Q.fmtValue(spread.adjValue)}`,
       `EV 情景（偏移 ${Q.fmtSigned(state.shift)} 點／IV ${Q.fmtSigned(state.ivAdjPp)}pp）：`,
       `  EV = ${Q.fmtSigned(deep.evPts, 1)} 點（${Q.fmtHKD(deep.evHkd)}）｜EV/風險 = ${Q.fmtSignedPct(deep.evRiskPct)}`,
       `  情景 POP = ${Q.fmtPct(deep.scenPop)}｜全盈 ${Q.fmtPct(deep.fullWinProb)}｜全虧 ${Q.fmtPct(deep.fullLossProb)}`,

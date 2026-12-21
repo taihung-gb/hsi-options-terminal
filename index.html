@@ -171,7 +171,10 @@
       <!-- Active Preset Threshold + Expected Move Strip -->
       <div class="preset-summary-bar" id="preset-summary-bar">
         <span id="preset-threshold-text">—</span>
-        <span id="expected-move-text" class="mono text-accent">—</span>
+        <div class="ctrl-inline" style="flex-wrap:wrap;gap:8px;">
+          <span id="expected-move-text" class="mono text-accent">—</span>
+          <span id="iv-rank-strip-badge" class="badge badge-layer-b" style="display:none;">—</span>
+        </div>
       </div>
     </section>
 
@@ -186,7 +189,8 @@
         2. <strong>推算現價</strong>：Put-Call Parity（<code>S ≈ K + Call_OQP − Put_OQP</code>，忽略短期折現），取即月 <code>|C−P|</code> 最小 7 個行權價估算值之中位數並四捨五入，非即時現貨價；盤後報告固定使用 Parity 推算值。<br/>
         3. <strong>到期日與波幅模型</strong>：到期日為合約月份最後營業日前一個營業日（只避週末、未計香港公眾假期，屬估算）；DTE 為曆日差、<code>T = DTE / 365</code>；ATM IV 取距現價最近 4 張 <code>IV &gt; 0</code> 合約之中位數，<code>1SD = 現價 × ATM IV × √(DTE/365)</code>；POP 與 EV 採用 Black-Scholes 對數常態模型與 <code>z ∈ [-6, 6]</code> 1,200 步梯形積分（及等價解析解）。<br/>
         4. <strong>排名公式</strong>：<code>調整後性價比 = POP × min(R/R, 3) × 流動性系數</code>（弱腿成交 ≥100張=1.00、≥50張=0.95、≥20張=0.90、≥5張=0.85、其餘=0.80）。<br/>
-        5. <strong>風險聲明</strong>：本終端只供量化研究與策略結構分析，不構成任何投資建議，不保證任何盈利，亦不得將盤後 OI／成交結構解讀為大戶或發行商確切意圖。
+        5. <strong>風險聲明</strong>：本終端只供量化研究與策略結構分析，不構成任何投資建議，不保證任何盈利，亦不得將盤後 OI／成交結構解讀為大戶或發行商確切意圖。<br/>
+        6. <strong style="color:#d8b4fe;">【B層增強】IV Rank 與 POP 門檻口徑</strong>：<code>IV Rank = (當前ATM IV − 區間最低IV) ÷ (區間最高IV − 區間最低IV) × 100%</code>（<code>&lt;30</code> 偏買方 Debit、<code>30–50</code> 中性、<code>&gt;50</code> 偏賣方 Credit；實測樣本隨每日累積至 252 交易日，或可自訂 52 週高低錨點）；<code>打和所需 POP = 最大風險 ÷ (最大風險 + 最大盈利)</code>，決策選擇器採「<code>情景 POP ≥ 打和 POP</code> 且 <code>模型 EV &gt; 0</code>」雙重把關。
       </div>
     </footer>
   </div>

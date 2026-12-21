@@ -4,6 +4,7 @@ Outputs (all relative to repo root):
   - data/manifest.json
   - data/snapshots/YYYY-MM-DD.json   (snapshot + precomputed UOA for each stored trading day)
   - data/history_25d.json            (compact 25-day volume/OI series for Tab 3 20-day accumulation chart)
+  - data/iv_history.json             (permanent rolling 252-trading-day ATM IV history for IV Rank)
 Also prunes stale snapshot JSON files beyond the 25-day SQLite retention window.
 """
 
@@ -70,9 +71,43 @@ def export_static_site_data(db: OptionsDB, output_data_dir: str = DATA_DIR) -> D
     with open(os.path.join(output_data_dir, "history_25d.json"), "w", encoding="utf-8") as f:
         json.dump(history_payload, f, ensure_ascii=False, separators=(",", ":"))
 
+    # Preserve any previously archived >25d IV history from existing iv_history.json,
+    # then sync all current SQLite snapshots into permanent iv_history table
+    iv_hist_path = os.path.join(output_data_dir, "iv_history.json")
+    if os.path.exists(iv_hist_path):
+        try:
+            with open(iv_hist_path, "r", encoding="utf-8") as f:
+                prev_iv_json = json.load(f)
+            existing_iv_dates = {r["date"] for r in db.get_iv_history(limit=1000)}
+            for rec in prev_iv_json.get("records", []):
+                d_key = rec.get("date")
+                if d_key and d_key not in existing_iv_dates and d_key not in valid_set and rec.get("spot_month"):
+                    db.upsert_iv_history(
+                        d_key,
+                        rec["spot_month"],
+                        rec.get("next_month"),
+                        rec.get("implied_spot"),
+                        rec.get("spot_atm_iv"),
+                        rec.get("next_atm_iv"),
+                    )
+        except Exception:
+            pass
+
+    db.backfill_iv_history_from_snapshots()
+    iv_records = db.get_iv_history(limit=252)
+    iv_history_payload = {
+        "updated_at": now_hkt_iso(),
+        "count": len(iv_records),
+        "max_window": 252,
+        "records": iv_records,
+    }
+    with open(iv_hist_path, "w", encoding="utf-8") as f:
+        json.dump(iv_history_payload, f, ensure_ascii=False, indent=2)
+
     manifest_payload = {
         "dates": snaps_meta,
         "count": len(snaps_meta),
+        "iv_history_days": len(iv_records),
         "updated_at": now_hkt_iso(),
     }
     with open(os.path.join(output_data_dir, "manifest.json"), "w", encoding="utf-8") as f:
@@ -82,6 +117,7 @@ def export_static_site_data(db: OptionsDB, output_data_dir: str = DATA_DIR) -> D
         "exported_days": len(valid_dates),
         "latest_date": valid_dates[0] if valid_dates else None,
         "tracked_contracts": len(series_map),
+        "iv_history_days": len(iv_records),
     }
 
 

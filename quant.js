@@ -713,6 +713,10 @@ window.HSIQuant = (function () {
         evAnalyticalPts: evAna,
         evAnalyticalRisk: evAna / maxRisk,
         fairAnalytical: fairAna,
+        breakevenPop: maxRisk / (maxRisk + maxProfit),
+        quickPop: isBuyer ? net / width : 1.0 - net / width,
+        popEdge: pop - maxRisk / (maxRisk + maxProfit),
+        takeProfit50Pts: !isBuyer ? net * 0.5 : null,
       });
     }
 
@@ -901,6 +905,199 @@ window.HSIQuant = (function () {
     return `沽 ${fmtInt(s.shortStrike)} / 買 ${fmtInt(s.longStrike)} ${opt}`;
   }
 
+
+  // --- Layer B: IV Rank & IV Percentile (Zero Fabricated Data) ---
+  function computeIvRank(currentIv, ivSeries, manualLow = null, manualHigh = null) {
+    const valid = (ivSeries || [])
+      .map((v) => Number(v))
+      .filter((v) => Number.isFinite(v) && v > 0);
+    const sampleDays = valid.length;
+    const obsLow = sampleDays ? Math.min(...valid) : null;
+    const obsHigh = sampleDays ? Math.max(...valid) : null;
+
+    const mLo = manualLow !== null && manualLow !== "" ? Number(manualLow) : null;
+    const mHi = manualHigh !== null && manualHigh !== "" ? Number(manualHigh) : null;
+    const useManual = Number.isFinite(mLo) && Number.isFinite(mHi) && mLo > 0 && mHi > mLo;
+
+    const lowIv = useManual ? mLo : obsLow;
+    const highIv = useManual ? mHi : obsHigh;
+    const curIv = currentIv !== null && currentIv !== undefined && Number.isFinite(Number(currentIv)) ? Number(currentIv) : null;
+
+    let ivRank = null;
+    if (curIv !== null && lowIv !== null && highIv !== null && highIv > lowIv) {
+      ivRank = Math.max(0, Math.min(100, ((curIv - lowIv) / (highIv - lowIv)) * 100));
+    }
+
+    let ivPercentile = null;
+    if (curIv !== null && sampleDays >= 2) {
+      const below = valid.filter((v) => v < curIv).length;
+      ivPercentile = (below / sampleDays) * 100;
+    }
+
+    let sideBias, sideLabel, sideBadgeClass;
+    if (ivRank === null) {
+      sideBias = "unknown";
+      sideLabel = "樣本不足／區間為 0（暫依方向＋EV把關）";
+      sideBadgeClass = "badge";
+    } else if (ivRank < 30) {
+      sideBias = "buyer";
+      sideLabel = "低 IV（<30）｜偏買方 Debit（博真郁動、贏多輸少）";
+      sideBadgeClass = "badge-accent";
+    } else if (ivRank <= 50) {
+      sideBias = "neutral";
+      sideLabel = "中 IV（30–50）｜買賣方皆可（嚴看方向與 EV）";
+      sideBadgeClass = "badge-warn";
+    } else {
+      sideBias = "seller";
+      sideLabel = "高 IV（>50）｜偏賣方 Credit 收租（食時間值、賺50%平倉）";
+      sideBadgeClass = "badge-call";
+    }
+
+    return {
+      currentIv: curIv,
+      sampleDays,
+      isFullYear: sampleDays >= 200 || useManual,
+      sourceMode: useManual ? "manual_52w" : "observed",
+      obsLow,
+      obsHigh,
+      lowIv,
+      highIv,
+      ivRank: ivRank !== null ? Number(ivRank.toFixed(1)) : null,
+      ivPercentile: ivPercentile !== null ? Number(ivPercentile.toFixed(1)) : null,
+      sideBias,
+      sideLabel,
+      sideBadgeClass,
+    };
+  }
+
+  // --- Layer B: Buyer / Seller Decision Selector (Direction -> IV Rank -> POP + EV Double Gate) ---
+  function evaluateSelector(scanRes, spot, ivRankInfo, opts = {}) {
+    const direction = opts.direction || "neutral"; // 'bull' | 'neutral' | 'bear'
+    const sideOverride = opts.sideOverride || "auto"; // 'auto' | 'buyer' | 'seller' | 'both'
+    const shift = Number(opts.shift || 0);
+    const ivAdjPp = Number(opts.ivAdjPp || 0);
+    const multiplier = Number(opts.multiplier || 50);
+
+    const T = scanRes?.expectedMove?.T || 0;
+    const strats = scanRes?.strategies || {};
+    const allKeys = ["debit_call", "debit_put", "credit_put", "credit_call"];
+    const leaders = allKeys.map((k) => strats[k]?.filtered?.[0]).filter(Boolean);
+
+    let effectiveSides;
+    if (sideOverride === "buyer") effectiveSides = ["buyer"];
+    else if (sideOverride === "seller") effectiveSides = ["seller"];
+    else if (sideOverride === "both") effectiveSides = ["buyer", "seller"];
+    else {
+      if (ivRankInfo && ivRankInfo.sideBias === "buyer") effectiveSides = ["buyer"];
+      else if (ivRankInfo && ivRankInfo.sideBias === "seller") effectiveSides = ["seller"];
+      else effectiveSides = ["buyer", "seller"];
+    }
+
+    const allowBuyer = effectiveSides.includes("buyer");
+    const allowSeller = effectiveSides.includes("seller");
+
+    let targetKeys = [];
+    if (direction === "bull") {
+      if (allowBuyer) targetKeys.push("debit_call");
+      if (allowSeller) targetKeys.push("credit_put");
+    } else if (direction === "bear") {
+      if (allowBuyer) targetKeys.push("debit_put");
+      if (allowSeller) targetKeys.push("credit_call");
+    } else {
+      // Neutral range: seller collects time decay on both sides; buyer shown as reference with neutral-range caution
+      if (allowSeller) {
+        targetKeys.push("credit_put", "credit_call");
+      }
+      if (allowBuyer) {
+        targetKeys.push("debit_call", "debit_put");
+      }
+    }
+
+    const evaluated = [];
+    for (const k of targetKeys) {
+      const list = strats[k]?.filtered || [];
+      for (const s of list) {
+        const deep = computeDeepEv(s, spot, T, shift, ivAdjPp, multiplier);
+        const scenPopEdge = deep.scenPop - s.breakevenPop;
+        const passPop = scenPopEdge >= -1e-9;
+        const passEv = deep.evPts > 0;
+        const passBoth = passPop && passEv;
+        const rob = computeRobustness(s, leaders, spot, T, shift, ivAdjPp);
+        evaluated.push({
+          spread: s,
+          deep,
+          rob,
+          scenPopEdge,
+          passPop,
+          passEv,
+          passBoth,
+          meta: STRATEGY_META[k],
+        });
+      }
+    }
+
+    const passed = evaluated
+      .filter((x) => x.passBoth)
+      .sort((a, b) => b.deep.evRiskPct - a.deep.evRiskPct || b.spread.adjValue - a.spread.adjValue);
+    const failed = evaluated
+      .filter((x) => !x.passBoth)
+      .sort((a, b) => b.deep.evRiskPct - a.deep.evRiskPct || b.scenPopEdge - a.scenPopEdge);
+
+    const dirLabels = { bull: "睇好（牛市）", neutral: "中性區間", bear: "睇淡（熊市）" };
+    const sideModeLabel =
+      effectiveSides.length === 2
+        ? "買賣方同看"
+        : effectiveSides[0] === "buyer"
+        ? "偏買方 Debit"
+        : "偏賣方 Credit 收租";
+
+    let verdictLevel = "wait";
+    let verdictTitle = "";
+    let verdictReason = "";
+
+    const neutralBuyerConflict = direction === "neutral" && allowBuyer && !allowSeller;
+    if (passed.length === 0) {
+      verdictLevel = "wait";
+      verdictTitle = "🚫 建議唔追／觀望（0 組通過「POP門檻＋正EV」雙重把關）";
+      verdictReason = `已掃描 ${evaluated.length} 組符合「${dirLabels[direction]} × ${sideModeLabel}」預設門檻之組合，但全部未能同時滿足「情景 POP ≥ 打和 POP」與「模型 EV > 0」。`;
+    } else {
+      const top = passed[0];
+      if (neutralBuyerConflict) {
+        verdictLevel = "caution";
+        verdictTitle = `⚠️ 方向中性但 IV 偏低（偏買方）— 建議唔追、等突破或極細注`;
+        verdictReason = `共有 ${passed.length} 組買方通過雙重把關（最佳為 ${top.meta.shortName} ${describeSpreadLabel(top.spread)}，EV ${fmtSigned(top.deep.evPts, 1)}點／${top.rob.badge}），但大市屬中性區間，買方缺單邊突破易損耗時間值。`;
+      } else if (top.rob.level === "green") {
+        verdictLevel = "actionable";
+        verdictTitle = `✅ 有 ${passed.length} 組通過雙重把關（首選 ${top.meta.shortName} · ${top.rob.badge}）`;
+        verdictReason = `方向（${dirLabels[direction]}）、IV 偏好（${sideModeLabel}）及 POP/EV 門檻一致；落盤前仍須核對即時 Bid/Ask 買賣差價。`;
+      } else {
+        verdictLevel = "caution";
+        verdictTitle = `🟡 有 ${passed.length} 組過關但屬「${top.rob.badge}」正 EV — 建議細注或觀望`;
+        verdictReason = `首選 ${top.meta.shortName} ${describeSpreadLabel(top.spread)}（POP 邊際 ${fmtSigned(top.scenPopEdge * 100, 1)}pp、EV ${fmtSigned(top.deep.evPts, 1)}點），對 IV 或偏移假設敏感，唔建議重注追單。`;
+      }
+    }
+
+    const managementTip = allowSeller
+      ? "賣方管理紀律：優先揀貼近阻力／支撐牆外組合，以限價單減低滑點，賺到淨收金 50% 即考慮平倉，唔好為尾段少少錢捱大風險。"
+      : "買方管理紀律：需配合明確突破方向，避免喺區間震盪硬買；若正 EV 僅靠情景偏移或 IV 假設撐起，保持細注。";
+
+    return {
+      direction,
+      directionLabel: dirLabels[direction],
+      sideOverride,
+      effectiveSides,
+      sideModeLabel,
+      targetKeys,
+      totalScanned: evaluated.length,
+      passed,
+      nearMisses: failed.slice(0, 3),
+      verdictLevel,
+      verdictTitle,
+      verdictReason,
+      managementTip,
+    };
+  }
+
   return {
     STRATEGY_META,
     PRESETS,
@@ -925,5 +1122,7 @@ window.HSIQuant = (function () {
     computeOiWalls,
     classifyUoaRow,
     describeSpreadLabel,
+    computeIvRank,
+    evaluateSelector,
   };
 })();

@@ -17,6 +17,7 @@
 
   const LOCAL_UPLOAD_KEY = "hsi_terminal_local_uploads_v1";
   const GH_CFG_KEY = "hsi_terminal_gh_cfg_v1";
+  const IV_REF_KEY = "hsi_terminal_iv_ref_v1";
 
   const MONTH_MAP = {
     JAN: 1, FEB: 2, MAR: 3, APR: 4, MAY: 5, JUN: 6,
@@ -30,6 +31,7 @@
     snapshot: null,
     uoa: null,
     history25dCache: null,
+    ivHistoryCache: null,
     activeTab: "scanner",
     activeStrategy: "debit_call",
     selectedSpreadId: null,
@@ -63,8 +65,13 @@
     showReportLayerB: true,
     showRawMarkdown: false,
 
-    // Layer B UI preference
+    // Layer B UI preference & Buyer/Seller Selector
     mobileCardMode: false,
+    showSelectorPanel: true,
+    selectorDirection: "neutral", // 'bull' | 'neutral' | 'bear'
+    selectorSide: "auto",         // 'auto' | 'buyer' | 'seller' | 'both'
+    manualIvLow: "",
+    manualIvHigh: "",
 
     syncing: false,
     lastError: null,
@@ -553,6 +560,108 @@
     };
   }
 
+
+  // --- Layer B: IV History & IV Rank Helpers (Zero Fabricated Data) ---
+  function loadManualIvRef() {
+    const ref = safeStorageGet(IV_REF_KEY, { low: "", high: "" });
+    STATE.manualIvLow = ref && ref.low !== undefined ? String(ref.low) : "";
+    STATE.manualIvHigh = ref && ref.high !== undefined ? String(ref.high) : "";
+  }
+
+  function saveManualIvRef(low, high) {
+    STATE.manualIvLow = low === null || low === undefined ? "" : String(low).trim();
+    STATE.manualIvHigh = high === null || high === undefined ? "" : String(high).trim();
+    safeStorageSet(IV_REF_KEY, { low: STATE.manualIvLow, high: STATE.manualIvHigh });
+  }
+
+  function deriveIvHistoryFromHistory25d(history25d, datesMeta) {
+    if (!history25d || !Array.isArray(history25d.dates) || !history25d.series) return [];
+    const metaByDate = new Map((datesMeta || []).map((d) => [d.date, d]));
+    const byDateIdx = new Map();
+
+    // Index contracts per date_index
+    Object.entries(history25d.series).forEach(([key, pts]) => {
+      const parts = key.split("|");
+      if (parts.length !== 3) return;
+      const month = parts[0];
+      const strike = Number(parts[1]);
+      const type = parts[2];
+      for (const p of pts) {
+        const dIdx = p[0];
+        const iv = Number(p[5]);
+        if (!(iv > 0)) continue;
+        if (!byDateIdx.has(dIdx)) byDateIdx.set(dIdx, []);
+        byDateIdx.get(dIdx).push({ month, strike, type, iv });
+      }
+    });
+
+    const calcAtm = (rows, monthStr, spot) => {
+      if (!monthStr || !spot) return null;
+      const cands = rows
+        .filter((r) => r.month === monthStr && r.iv > 0)
+        .sort((a, b) => Math.abs(a.strike - spot) - Math.abs(b.strike - spot) || a.strike - b.strike || (a.type === "C" ? -1 : 1))
+        .slice(0, 4);
+      if (!cands.length) return null;
+      const s = cands.map((c) => c.iv).sort((a, b) => a - b);
+      const mid = Math.floor(s.length / 2);
+      const med = s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+      return Number(med.toFixed(2));
+    };
+
+    const records = [];
+    history25d.dates.forEach((dStr, idx) => {
+      const m = metaByDate.get(dStr);
+      if (!m || !m.implied_spot || !m.spot_month) return;
+      const rows = byDateIdx.get(idx) || [];
+      records.push({
+        date: dStr,
+        spot_month: m.spot_month,
+        next_month: m.next_month || null,
+        implied_spot: Number(m.implied_spot),
+        spot_atm_iv: calcAtm(rows, m.spot_month, Number(m.implied_spot)),
+        next_atm_iv: calcAtm(rows, m.next_month, Number(m.implied_spot)),
+      });
+    });
+    return records;
+  }
+
+  function getIvRankInfo(monthChoice = STATE.selectedMonth, spotOverride = null) {
+    const snap = STATE.snapshot;
+    if (!snap) return null;
+    const spot = spotOverride !== null ? spotOverride : getActiveSpot();
+    const mStr = getTargetMonth(monthChoice);
+    const em = Q.computeExpectedMove(snap.contracts, mStr, spot, snap.date);
+    const field = monthChoice === "next" && snap.next_month ? "next_atm_iv" : "spot_atm_iv";
+
+    const merged = new Map();
+    const cachedRecs = (STATE.ivHistoryCache && Array.isArray(STATE.ivHistoryCache.records)) ? STATE.ivHistoryCache.records : [];
+    cachedRecs.forEach((r) => {
+      if (r && r.date && r.date <= snap.date && r[field] != null && Number(r[field]) > 0) {
+        merged.set(r.date, Number(r[field]));
+      }
+    });
+
+    // Fallback: supplement from history_25d.json if iv_history.json doesn't exist yet
+    if (STATE.history25dCache && merged.size < (STATE.history25dCache.dates || []).length) {
+      const derived = deriveIvHistoryFromHistory25d(STATE.history25dCache, STATE.dates);
+      derived.forEach((r) => {
+        if (r.date <= snap.date && r[field] != null && Number(r[field]) > 0 && !merged.has(r.date)) {
+          merged.set(r.date, Number(r[field]));
+        }
+      });
+    }
+
+    // Ensure current snapshot's observed ATM IV is included
+    if (em.atmIv !== null && em.atmIv > 0) {
+      merged.set(snap.date, Number(em.atmIv));
+    }
+
+    const sortedDates = Array.from(merged.keys()).sort().slice(-252);
+    const ivSeries = sortedDates.map((d) => merged.get(d));
+    const info = Q.computeIvRank(em.atmIv, ivSeries, STATE.manualIvLow, STATE.manualIvHigh);
+    return { ...info, month: mStr, expectedMove: em };
+  }
+
   // --- Data Loading (Unified Local Server + GitHub Pages Static) ---
   function getActiveSpot() {
     if (!STATE.snapshot || STATE.snapshot.implied_spot == null) return null;
@@ -614,10 +723,16 @@
         const sRes = await apiFetch(`/api/snapshot?date=${encodeURIComponent(pickMeta.date)}`);
         STATE.snapshot = sRes.snapshot;
         STATE.uoa = sRes.uoa;
+        if (!STATE.ivHistoryCache) {
+          STATE.ivHistoryCache = await staticFetchJson("./data/iv_history.json").catch(() => null);
+        }
       } else {
         // Preload compact 25-day history once for instant Tab 3 tracking
         if (!STATE.history25dCache) {
           STATE.history25dCache = await staticFetchJson("./data/history_25d.json").catch(() => null);
+        }
+        if (!STATE.ivHistoryCache) {
+          STATE.ivHistoryCache = await staticFetchJson("./data/iv_history.json").catch(() => null);
         }
         if (pickMeta._origin === "local_upload") {
           const localUploads = safeStorageGet(LOCAL_UPLOAD_KEY, {});
@@ -674,6 +789,7 @@
     } else {
       // GitHub Pages Static Mode: reload latest static JSON (or offer GitHub Actions trigger if configured)
       STATE.history25dCache = null;
+      STATE.ivHistoryCache = null;
       const cfg = loadGhCfg();
       if (cfg.owner && cfg.repo && cfg.token) {
         // Refresh static files first; user can also trigger remote workflow from modal
@@ -777,6 +893,24 @@
     } else {
       $("expected-move-text").textContent = `${mStr} 期望波幅：貼價IV ${Q.fmtNum(em.atmIv, 1)}%｜DTE ${em.dte}日（估算到期 ${em.expiryDateStr}）｜1SD ≈ ${Q.fmtInt(em.sd1)} 點`;
     }
+
+    const ivBadge = $("iv-rank-strip-badge");
+    if (ivBadge) {
+      const ivInfo = getIvRankInfo(STATE.selectedMonth, activeSpot);
+      if (ivInfo && ivInfo.ivRank !== null) {
+        const srcTag = ivInfo.sourceMode === "manual_52w" ? "52週自訂" : `${ivInfo.sampleDays}日實測`;
+        const biasShort = ivInfo.sideBias === "buyer" ? "偏買方" : ivInfo.sideBias === "seller" ? "偏賣方" : "中性";
+        ivBadge.textContent = `【B層】IV Rank ${Q.fmtNum(ivInfo.ivRank, 1)}% (${srcTag} · ${biasShort})`;
+        ivBadge.className = `badge ${ivInfo.sideBadgeClass}`;
+        ivBadge.style.display = "inline-flex";
+      } else if (ivInfo && ivInfo.currentIv !== null) {
+        ivBadge.textContent = `【B層】IV Rank 樣本累積中 (${ivInfo.sampleDays}日)`;
+        ivBadge.className = "badge badge-layer-b";
+        ivBadge.style.display = "inline-flex";
+      } else {
+        ivBadge.style.display = "none";
+      }
+    }
   }
 
   function getScanResult(monthChoice = STATE.selectedMonth, spotOverride = null) {
@@ -804,6 +938,198 @@
           ${isStatic ? `<button class="btn-warn" onclick="document.getElementById('btn-open-gh-settings').click()">⚙️ 設定／觸發 GitHub Actions</button>` : ""}
           <button onclick="document.getElementById('btn-open-upload').click()">📤 上傳 CSV / JSON 或貼上 HKEX 原文</button>
         </div>
+      </div>
+    `;
+  }
+
+
+  // --- Layer B: 買方／賣方決策選擇器（方向 → IV Rank → POP門檻＋EV雙重把關） ---
+  function renderSelectorPanel(scan, spot) {
+    const snap = STATE.snapshot;
+    const ivInfo = getIvRankInfo(STATE.selectedMonth, spot);
+    const spotWalls = Q.computeOiWalls(snap.contracts, snap.spot_month, Number(snap.implied_spot));
+    const sel = Q.evaluateSelector(scan, spot, ivInfo, {
+      direction: STATE.selectorDirection,
+      sideOverride: STATE.selectorSide,
+      shift: STATE.shift,
+      ivAdjPp: STATE.ivAdjPp,
+      multiplier: STATE.multiplier,
+    });
+
+    if (!STATE.showSelectorPanel) {
+      const rankBrief = ivInfo && ivInfo.ivRank !== null ? `IV Rank ${Q.fmtNum(ivInfo.ivRank, 1)}%` : `IV ${ivInfo?.currentIv != null ? Q.fmtNum(ivInfo.currentIv, 1) + "%" : "—"}`;
+      return `
+        <div class="panel selector-panel" style="padding:8px 12px;">
+          <div class="panel-header" style="margin-bottom:0;">
+            <div class="panel-title">
+              🧭 買方／賣方決策選擇器 <span class="badge badge-layer-b">【B層增強】</span>
+              <span class="badge">${sel.directionLabel}</span>
+              <span class="badge ${ivInfo?.sideBadgeClass || ""}">${rankBrief}</span>
+              <span class="text-muted" style="font-size:12px;">${sel.verdictTitle}</span>
+            </div>
+            <button class="btn-sm" id="btn-toggle-selector">＋ 展開選擇器</button>
+          </div>
+        </div>
+      `;
+    }
+
+    const supTxt = spotWalls.putWall ? Q.fmtInt(spotWalls.putWall.strike) : "未能核實";
+    const resTxt = spotWalls.callWall ? Q.fmtInt(spotWalls.callWall.strike) : "未能核實";
+    const defTxt = spotWalls.belowDefensePct !== null ? Q.fmtPct(spotWalls.belowDefensePct, false) : "未能核實";
+
+    const rankNum = ivInfo && ivInfo.ivRank !== null ? ivInfo.ivRank : null;
+    const pinLeft = rankNum !== null ? Math.max(2, Math.min(98, rankNum)) : 0;
+    const rangeDesc =
+      ivInfo && ivInfo.sourceMode === "manual_52w"
+        ? `自訂 52 週區間 ${Q.fmtNum(ivInfo.lowIv, 1)}%–${Q.fmtNum(ivInfo.highIv, 1)}%`
+        : ivInfo && ivInfo.lowIv !== null
+        ? `實測 ${ivInfo.sampleDays} 日區間 ${Q.fmtNum(ivInfo.lowIv, 1)}%–${Q.fmtNum(ivInfo.highIv, 1)}%${ivInfo.isFullYear ? "（滿年期）" : "（未滿1年，持續累積至252日）"}`
+        : "尚缺多日 IV 歷史樣本";
+
+    const verdictAlertCls =
+      sel.verdictLevel === "actionable" ? "alert-call" : sel.verdictLevel === "caution" ? "alert-warn" : "alert-put";
+
+    const rowsSource = sel.passed.length ? sel.passed.slice(0, 5) : sel.nearMisses;
+    const isFallbackMiss = sel.passed.length === 0 && rowsSource.length > 0;
+
+    let resultHtml = "";
+    if (!rowsSource.length) {
+      resultHtml = `<div class="alert">當前預設（${(Q.PRESETS[STATE.preset] || Q.PRESETS.balanced).label}）及所選方向／買賣方下暫無組合，可嘗試切換「進取／全部」或調整闊度上限。</div>`;
+    } else {
+      const tableRows = rowsSource.map((item, idx) => {
+        const s = item.spread;
+        const d = item.deep;
+        const popCls = item.passPop ? "pop-pass" : "pop-fail";
+        const evCls = item.passEv ? "text-call" : "text-put";
+        const mgmt = !s.isBuyer && s.takeProfit50Pts !== null
+          ? `50%止盈平倉價 <strong>${Q.fmtNum(s.takeProfit50Pts, 1)}</strong> 點`
+          : `買方成本 ${Q.fmtNum(s.net, 1)} 點（佔闊度 ${Q.fmtPct(d.netToWidth)}）`;
+        return `
+          <tr>
+            <td class="mono">
+              <strong>#${idx + 1} ${item.meta.shortName}</strong> · ${Q.describeSpreadLabel(s)} <span class="badge">闊${s.width}</span>
+              <div class="text-muted" style="font-size:10.5px;">淨價 ${Q.fmtNum(s.net, 1)}｜風險 ${Q.fmtNum(s.maxRisk, 1)} / 盈 ${Q.fmtNum(s.maxProfit, 1)}｜R/R ${Q.fmtNum(s.rr, 2)}</div>
+            </td>
+            <td class="num">
+              <strong>${Q.fmtPct(d.scenPop)}</strong> / ${Q.fmtPct(s.breakevenPop)}
+              <div class="${popCls}" style="font-size:10.5px;">${item.passPop ? "✓" : "✕"} 邊際 ${Q.fmtSigned(item.scenPopEdge * 100, 1)}pp</div>
+            </td>
+            <td class="num ${evCls}">
+              <strong>${Q.fmtSigned(d.evPts, 1)} 點</strong> (${Q.fmtSignedPct(d.evRiskPct)})
+              <div class="text-muted" style="font-size:10.5px;">${item.passEv ? "✓ EV > 0" : "✕ EV ≤ 0"}</div>
+            </td>
+            <td><span class="badge badge-layer-b">${item.rob.badge}</span><div class="text-muted" style="font-size:10.5px;">${mgmt}</div></td>
+            <td>
+              <div class="ctrl-inline">
+                <button class="btn-sm" data-selector-inspect="${s.strategy}|${s.id}">檢視</button>
+                <button class="btn-sm btn-primary" data-goto-ticket="${s.id}">落盤</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join("");
+
+      resultHtml = `
+        <div class="text-muted" style="font-size:11.5px;margin-top:8px;margin-bottom:4px;">
+          ${isFallbackMiss
+            ? "<strong>未通過雙重把關之最接近對照組（Top 3，僅供檢視失敗原因）：</strong>"
+            : `<strong>雙重把關通過候選（Top ${rowsSource.length}，按 EV/風險 降序）：</strong>`}
+        </div>
+        <div class="table-wrap">
+          <table aria-label="買方賣方選擇器候選表">
+            <thead>
+              <tr>
+                <th>策略與組合</th>
+                <th class="num">情景 POP / 打和 POP</th>
+                <th class="num">模型 EV (EV/風險)</th>
+                <th>穩健性／管理參考</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>${tableRows}</tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="panel selector-panel">
+        <div class="panel-header">
+          <div class="panel-title">
+            🧭 買方／賣方決策選擇器
+            <span class="badge badge-layer-b">【B層增強】</span>
+            <span class="badge">方向 → IV Rank → POP門檻＋EV 雙重把關</span>
+          </div>
+          <button class="btn-sm" id="btn-toggle-selector">－ 收合選擇器</button>
+        </div>
+
+        <div class="selector-steps">
+          <!-- Step 1: Direction -->
+          <div class="selector-step">
+            <div class="selector-step-title">
+              <span>第一步｜先定方向（人手主導）</span>
+              <span class="badge">${sel.directionLabel}</span>
+            </div>
+            <div class="dir-btn-group">
+              <button class="dir-btn ${STATE.selectorDirection === "bull" ? "active-bull" : ""}" data-sel-dir="bull">📈 睇好</button>
+              <button class="dir-btn ${STATE.selectorDirection === "neutral" ? "active-neutral" : ""}" data-sel-dir="neutral">⚖️ 中性區間</button>
+              <button class="dir-btn ${STATE.selectorDirection === "bear" ? "active-bear" : ""}" data-sel-dir="bear">📉 睇淡</button>
+            </div>
+            <div class="text-muted" style="font-size:11px;">
+              即月 (${snap.spot_month}) 期權牆參考：支撐 <strong class="text-call">${supTxt}</strong> ／ 阻力 <strong class="text-put">${resTxt}</strong>｜下方防守 <strong>${defTxt}</strong>
+            </div>
+          </div>
+
+          <!-- Step 2: IV Rank -->
+          <div class="selector-step">
+            <div class="selector-step-title">
+              <span>第二步｜IV Rank 揀買／賣方（${ivInfo?.month || ""}）</span>
+              <span class="badge ${ivInfo?.sideBadgeClass || ""}">${rankNum !== null ? "IV Rank " + Q.fmtNum(rankNum, 1) + "%" : "未核實"}</span>
+            </div>
+            <div class="mono" style="font-size:12px;">
+              ATM IV <strong>${ivInfo?.currentIv != null ? Q.fmtNum(ivInfo.currentIv, 1) + "%" : "—"}</strong>｜百分位 <strong>${ivInfo?.ivPercentile != null ? Q.fmtNum(ivInfo.ivPercentile, 1) + "%" : "—"}</strong>
+            </div>
+            <div class="iv-meter-wrap" title="0–30 偏買方 Debit｜30–50 中性｜50–100 偏賣方 Credit">
+              ${rankNum !== null ? `<div class="iv-meter-pin" style="left:${pinLeft}%;"></div>` : ""}
+            </div>
+            <div class="iv-meter-scale mono">
+              <span>0 (低·買方)</span><span>30</span><span>50</span><span>100 (高·賣方)</span>
+            </div>
+            <div class="text-muted" style="font-size:11px;">${ivInfo ? ivInfo.sideLabel : ""}｜${rangeDesc}</div>
+            <div class="dir-btn-group">
+              <button class="dir-btn ${STATE.selectorSide === "auto" ? "active-side" : ""}" data-sel-side="auto">🤖 跟 IV</button>
+              <button class="dir-btn ${STATE.selectorSide === "buyer" ? "active-side" : ""}" data-sel-side="buyer">買方 Debit</button>
+              <button class="dir-btn ${STATE.selectorSide === "seller" ? "active-side" : ""}" data-sel-side="seller">賣方 Credit</button>
+              <button class="dir-btn ${STATE.selectorSide === "both" ? "active-side" : ""}" data-sel-side="both">兩邊同看</button>
+            </div>
+            <div class="iv-manual-row">
+              <span>52週參考 IV(%) 選填：低</span>
+              <input id="ctrl-iv-low" type="number" step="0.5" min="1" max="150" placeholder="實測" value="${STATE.manualIvLow}" aria-label="52週最低IV百分比" />
+              <span>高</span>
+              <input id="ctrl-iv-high" type="number" step="0.5" min="1" max="200" placeholder="實測" value="${STATE.manualIvHigh}" aria-label="52週最高IV百分比" />
+              <button class="btn-sm" id="btn-apply-iv-ref">套用</button>
+              ${(STATE.manualIvLow || STATE.manualIvHigh) ? `<button class="btn-sm" id="btn-clear-iv-ref">清除</button>` : ""}
+            </div>
+          </div>
+
+          <!-- Step 3: POP + EV Double Gate -->
+          <div class="selector-step">
+            <div class="selector-step-title">
+              <span>第三步｜POP 門檻 ＋ EV 把關</span>
+              <span class="badge">通過 ${sel.passed.length} / ${sel.totalScanned}</span>
+            </div>
+            <div class="alert ${verdictAlertCls}" style="margin-top:0;">
+              <strong>${sel.verdictTitle}</strong><br/>
+              <span style="font-size:11.5px;">${sel.verdictReason}</span>
+            </div>
+            <div class="text-muted" style="font-size:11px;">
+              <strong>公式：</strong>打和 POP = 風險 ÷ (風險＋盈利)（買方≈淨價÷闊度；賣方≈1−淨收金÷闊度）。同時要求 <strong>情景 POP ≥ 打和 POP</strong> 及 <strong>精確模型 EV &gt; 0</strong>（避免只靠高勝率或斜坡半贏假象誤判）。<br/>
+              <strong>管理：</strong>${sel.managementTip}
+            </div>
+          </div>
+        </div>
+
+        ${resultHtml}
       </div>
     `;
   }
@@ -866,7 +1192,7 @@
               理論 ${Q.fmtNum(s.theo,1)}｜淨價 ${Q.fmtNum(s.net,1)}｜風險 ${Q.fmtNum(s.maxRisk,1)} (${Q.fmtHKD(s.maxRiskHkd)})｜盈利 ${Q.fmtNum(s.maxProfit,1)}｜R/R ${Q.fmtNum(s.rr,2)}
             </div>
             <div class="text-muted" style="font-size:11.5px;margin-top:2px;">
-              打和 ${Q.fmtInt(s.breakeven)} (${Q.fmtSigned(s.beDistPts)}點/${sdTxt})｜POP ${Q.fmtPct(s.pop)}｜弱腿成交 ${Q.fmtInt(s.weakVol)} · OI ${Q.fmtInt(s.weakOi)}
+              打和 ${Q.fmtInt(s.breakeven)} (${Q.fmtSigned(s.beDistPts)}點/${sdTxt})｜POP ${Q.fmtPct(s.pop)} (打和 ${Q.fmtPct(s.breakevenPop)} · 邊際 ${Q.fmtSigned(s.popEdge * 100, 1)}pp)｜弱腿成交 ${Q.fmtInt(s.weakVol)} · OI ${Q.fmtInt(s.weakOi)}
             </div>
           </div>
         `;
@@ -889,7 +1215,7 @@
               <td class="num text-call">${Q.fmtNum(s.maxProfit, 1)}<div class="text-muted" style="font-size:10.5px;">${Q.fmtHKD(s.maxProfitHkd)}</div></td>
               <td class="num">${Q.fmtNum(s.rr, 2)}</td>
               <td class="num">${Q.fmtInt(s.breakeven)}</td>
-              <td class="num">${Q.fmtPct(s.pop)}</td>
+              <td class="num">${Q.fmtPct(s.pop)}<div class="${s.popEdge >= 0 ? "pop-pass" : "pop-fail"}" style="font-size:10.5px;">打和 ${Q.fmtPct(s.breakevenPop)} (${Q.fmtSigned(s.popEdge * 100, 1)}pp)</div></td>
               <td class="num text-accent"><strong>${Q.fmtValue(s.adjValue)}</strong></td>
             </tr>
           `;
@@ -908,7 +1234,7 @@
                 <th class="num">最大盈利</th>
                 <th class="num">R/R</th>
                 <th class="num">打和點</th>
-                <th class="num">POP</th>
+                <th class="num">POP / 打和POP</th>
                 <th class="num">調整後性價比</th>
               </tr>
             </thead>
@@ -941,7 +1267,7 @@
           <div class="metrics-grid-8">
             <div class="metric-card"><div class="metric-lbl">最大盈利</div><div class="metric-val text-call">+${Q.fmtNum(selected.maxProfit, 1)} 點</div><div class="metric-sub">${Q.fmtHKD(selected.maxProfitHkd)}</div></div>
             <div class="metric-card"><div class="metric-lbl">最大風險</div><div class="metric-val text-put">-${Q.fmtNum(selected.maxRisk, 1)} 點</div><div class="metric-sub">${Q.fmtHKD(selected.maxRiskHkd)}</div></div>
-            <div class="metric-card"><div class="metric-lbl">市場 POP / 情景 POP</div><div class="metric-val">${Q.fmtPct(selected.pop)} / ${Q.fmtPct(deep.scenPop)}</div><div class="metric-sub">R/R ${Q.fmtNum(selected.rr, 2)}（性價比封頂 3.0）</div></div>
+            <div class="metric-card"><div class="metric-lbl">市場 POP / 情景 POP / 打和 POP</div><div class="metric-val">${Q.fmtPct(selected.pop)} / ${Q.fmtPct(deep.scenPop)} / ${Q.fmtPct(selected.breakevenPop)}</div><div class="metric-sub"><span class="${(deep.scenPop - selected.breakevenPop) >= 0 ? "pop-pass" : "pop-fail"}">情景 POP 邊際 ${Q.fmtSigned((deep.scenPop - selected.breakevenPop) * 100, 1)}pp</span>｜R/R ${Q.fmtNum(selected.rr, 2)}</div></div>
             <div class="metric-card"><div class="metric-lbl">調整後性價比</div><div class="metric-val text-accent">${Q.fmtValue(selected.adjValue)}</div><div class="metric-sub">流動性系數 ${Q.fmtNum(selected.liqFactor, 2)}</div></div>
             <div class="metric-card"><div class="metric-lbl">深度 EV（1,200步積分）</div><div class="metric-val ${evCls}">${Q.fmtSigned(deep.evPts, 1)} 點</div><div class="metric-sub">${Q.fmtHKD(deep.evHkd)}</div></div>
             <div class="metric-card"><div class="metric-lbl">EV / 風險</div><div class="metric-val ${evCls}">${Q.fmtSignedPct(deep.evRiskPct)}</div><div class="metric-sub">打和所需偏移：${deep.requiredShift !== null ? Q.fmtSigned(deep.requiredShift) + "點" : "±4,000內無解"}</div></div>
@@ -950,7 +1276,7 @@
           </div>
           <div class="alert">
             <strong>距離與流動性：</strong>${distLbl} ${Q.fmtSigned(selected.beDistPts)} 點（${sdTxt}）｜買腿成交 ${Q.fmtInt(selected.longVol)}·OI ${Q.fmtInt(selected.longOi)}｜沽腿成交 ${Q.fmtInt(selected.shortVol)}·OI ${Q.fmtInt(selected.shortOi)}<br/>
-            <strong>公平價對照：</strong>模型公平淨價 ${Q.fmtNum(deep.fairNet, 1)} 點 vs 含滑點淨價 ${Q.fmtNum(selected.net, 1)} 點（佔闊度 ${Q.fmtPct(deep.netToWidth)}）｜Kelly 參考：全 ${Q.fmtPct(deep.fullKelly)} ／ ¼ ${Q.fmtPct(deep.quarterKelly)}<br/>
+            <strong>公平價與止盈對照：</strong>模型公平淨價 ${Q.fmtNum(deep.fairNet, 1)} 點 vs 含滑點淨價 ${Q.fmtNum(selected.net, 1)} 點（佔闊度 ${Q.fmtPct(deep.netToWidth)}）${!selected.isBuyer && selected.takeProfit50Pts !== null ? `｜<strong class="text-call">賣方 50% 止盈買回價：${Q.fmtNum(selected.takeProfit50Pts, 1)} 點</strong>` : ""}｜Kelly 參考：全 ${Q.fmtPct(deep.fullKelly)} ／ ¼ ${Q.fmtPct(deep.quarterKelly)}<br/>
             <strong>判讀：</strong>${deep.verdict}<br/>
             <span style="color:#d8b4fe;"><strong>【B層穩健性說明】</strong>${rob.badge} —— ${rob.detail}</span>
           </div>
@@ -960,6 +1286,7 @@
     }
 
     return `
+      ${renderSelectorPanel(scan, spot)}
       <div class="panel">
         <div class="panel-header">
           <div class="panel-title">
@@ -1031,7 +1358,7 @@
           <td><strong>#${idx + 1} ${item.meta.name}</strong><div class="text-muted">${Q.describeSpreadLabel(s)} (闊${s.width})</div></td>
           <td class="num ${evCls}"><strong>${Q.fmtSigned(d.evPts, 1)}</strong><div class="text-muted">${Q.fmtHKD(d.evHkd)}</div></td>
           <td class="num ${evCls}"><strong>${Q.fmtSignedPct(d.evRiskPct)}</strong></td>
-          <td class="num">${Q.fmtPct(d.scenPop)}</td>
+          <td class="num">${Q.fmtPct(d.scenPop)}<div class="${(d.scenPop - s.breakevenPop) >= 0 ? "pop-pass" : "pop-fail"}" style="font-size:10.5px;">打和 ${Q.fmtPct(s.breakevenPop)} (${Q.fmtSigned((d.scenPop - s.breakevenPop) * 100, 1)}pp)</div></td>
           <td class="num">${Q.fmtPct(d.fullWinProb)} / ${Q.fmtPct(d.fullLossProb)}</td>
           <td class="num">+${Q.fmtNum(d.avgWin, 1)} / ${Q.fmtNum(d.avgLoss, 1)}</td>
           <td class="num">${Q.fmtSigned(d.p50, 1)}</td>
@@ -1082,7 +1409,7 @@
                 <td class="num">${Q.fmtNum(s.net, 1)}</td>
                 <td class="num">${Q.fmtNum(s.maxRisk,1)} / ${Q.fmtNum(s.maxProfit,1)}</td>
                 <td class="num">${Q.fmtNum(s.rr, 2)}</td>
-                <td class="num">${Q.fmtPct(s.pop)}</td>
+                <td class="num">${Q.fmtPct(s.pop)}<div class="text-muted" style="font-size:10px;">打和 ${Q.fmtPct(s.breakevenPop)}</div></td>
                 <td class="num text-accent">${Q.fmtValue(s.adjValue)}</td>
                 <td class="num ${cls}">${Q.fmtSigned(d.evPts,1)} (${Q.fmtSignedPct(d.evRiskPct)})</td>
                 <td><button class="btn-sm btn-primary" data-goto-ticket="${s.id}">落盤</button></td>
@@ -1106,7 +1433,7 @@
       <div class="panel">
         <div class="panel-header"><div class="panel-title">🧮 深度運算區（四組第 1 名按 EV/風險 排序）</div></div>
         <div class="alert alert-warn" style="margin-top:0;margin-bottom:10px;">預設 0/0 下 EV 接近公平價扣滑點；正 EV 對 IV／偏移假設高度敏感（例如 IV 調低 3pp 可令 EV 王翻負），唔係盈利保證。</div>
-        <div class="table-wrap"><table><thead><tr><th>排名／策略</th><th class="num">EV (點 / HK$)</th><th class="num">EV/風險</th><th class="num">情景POP</th><th class="num">全盈 / 全虧</th><th class="num">贏 / 輸平均</th><th class="num">中位數</th><th class="num">公平淨價</th><th class="num">全 / ¼ Kelly</th><th class="num">所需偏移</th><th class="num">偏移 -500 / 0 / +500</th><th>【B層】穩健性／警示</th></tr></thead><tbody>${evRowsHtml}</tbody></table></div>
+        <div class="table-wrap"><table><thead><tr><th>排名／策略</th><th class="num">EV (點 / HK$)</th><th class="num">EV/風險</th><th class="num">情景 / 打和POP</th><th class="num">全盈 / 全虧</th><th class="num">贏 / 輸平均</th><th class="num">中位數</th><th class="num">公平淨價</th><th class="num">全 / ¼ Kelly</th><th class="num">所需偏移</th><th class="num">偏移 -500 / 0 / +500</th><th>【B層】穩健性／警示</th></tr></thead><tbody>${evRowsHtml}</tbody></table></div>
         ${fieldCompareHtml}
       </div>
       <div class="panel">
@@ -1281,7 +1608,7 @@
           <div class="metric-card"><div class="metric-lbl">建議組數（嚴格按風險上限）</div><div class="metric-val text-accent">${qty} 組</div><div class="metric-sub">預算 ${Q.fmtHKD(riskBudget)}</div></div>
           <div class="metric-card"><div class="metric-lbl">每組 / 總最大風險</div><div class="metric-val text-put">${Q.fmtHKD(riskPerSetHkd)} / ${Q.fmtHKD(qty * riskPerSetHkd)}</div><div class="metric-sub">每組 ${Q.fmtNum(spread.maxRisk, 1)} 點</div></div>
           <div class="metric-card"><div class="metric-lbl">每組 / 總最大盈利</div><div class="metric-val text-call">${Q.fmtHKD(profitPerSetHkd)} / ${Q.fmtHKD(qty * profitPerSetHkd)}</div><div class="metric-sub">每組 ${Q.fmtNum(spread.maxProfit, 1)} 點（R/R ${Q.fmtNum(spread.rr, 2)}）</div></div>
-          <div class="metric-card"><div class="metric-lbl">打和點 / POP / 性價比</div><div class="metric-val">${Q.fmtInt(spread.breakeven)} · ${Q.fmtPct(spread.pop)}</div><div class="metric-sub">距離 ${Q.fmtSigned(spread.beDistPts)}點 (${sdStr})｜性價比 ${Q.fmtValue(spread.adjValue)}</div></div>
+          <div class="metric-card"><div class="metric-lbl">打和點 / POP / 打和 POP</div><div class="metric-val">${Q.fmtInt(spread.breakeven)} · ${Q.fmtPct(spread.pop)} / ${Q.fmtPct(spread.breakevenPop)}</div><div class="metric-sub">距離 ${Q.fmtSigned(spread.beDistPts)}點 (${sdStr})｜POP邊際 ${Q.fmtSigned((deep.scenPop - spread.breakevenPop) * 100, 1)}pp｜性價比 ${Q.fmtValue(spread.adjValue)}</div></div>
         </div>
         <div class="alert alert-accent">${limitText}<br/>${tpText}</div>
         <div class="metrics-grid-4" style="margin-top:10px;">
@@ -1299,7 +1626,9 @@
   // --- TAB 6: 🤖 盤後報告 ---
   function renderReportTab() {
     if (!STATE.snapshot) return renderEmptyState("尚無已載入之 HKEX 期權數據", "請先載入數據以生成標準 Markdown 盤後量化報告。");
-    const rep = R.buildPostMarketReport(STATE.snapshot, STATE.uoa, STATE, STATE.showReportLayerB);
+    const paritySpot = Number(STATE.snapshot.implied_spot);
+    const repIvInfo = getIvRankInfo(STATE.selectedMonth, paritySpot);
+    const rep = R.buildPostMarketReport(STATE.snapshot, STATE.uoa, STATE, STATE.showReportLayerB, repIvInfo);
     STATE._lastReportMd = rep.markdown;
     const overrideNotice = STATE.spotOffset !== 0
       ? `<div class="alert alert-warn">ℹ️ 提示：您於上方滑桿覆寫了參考現價（${Q.fmtSigned(STATE.spotOffset)} 點），但盤後報告按 A層規格<strong>固定使用 Put-Call Parity 推算現價（${Q.fmtInt(STATE.snapshot.implied_spot)}）</strong>。</div>`
@@ -1387,6 +1716,39 @@
   }
 
   function bindDynamicEvents() {
+    if ($("btn-toggle-selector")) $("btn-toggle-selector").addEventListener("click", () => { STATE.showSelectorPanel = !STATE.showSelectorPanel; renderActiveTab(); });
+    document.querySelectorAll("[data-sel-dir]").forEach((btn) => btn.addEventListener("click", () => { STATE.selectorDirection = btn.dataset.selDir; renderActiveTab(); }));
+    document.querySelectorAll("[data-sel-side]").forEach((btn) => btn.addEventListener("click", () => { STATE.selectorSide = btn.dataset.selSide; renderActiveTab(); }));
+    document.querySelectorAll("[data-selector-inspect]").forEach((btn) => btn.addEventListener("click", () => {
+      const val = btn.dataset.selectorInspect;
+      const sep = val.indexOf("|");
+      if (sep > 0) {
+        STATE.activeStrategy = val.slice(0, sep);
+        STATE.selectedSpreadId = val.slice(sep + 1);
+        renderActiveTab();
+      }
+    }));
+    if ($("btn-apply-iv-ref")) $("btn-apply-iv-ref").addEventListener("click", () => {
+      const lo = $("ctrl-iv-low") ? $("ctrl-iv-low").value.trim() : "";
+      const hi = $("ctrl-iv-high") ? $("ctrl-iv-high").value.trim() : "";
+      if ((lo && !hi) || (!lo && hi)) {
+        showToast("請同時填寫 52 週最低與最高 IV%，或兩格留空以使用實測樣本");
+        return;
+      }
+      if (lo && hi && !(Number(hi) > Number(lo) && Number(lo) > 0)) {
+        showToast("52 週最高 IV% 必須大於最低 IV% 且皆大於 0");
+        return;
+      }
+      saveManualIvRef(lo, hi);
+      showToast(lo ? `已套用自訂 52 週 IV 區間 (${lo}% – ${hi}%)` : "已恢復使用實測歷史 IV 樣本");
+      renderAll();
+    });
+    if ($("btn-clear-iv-ref")) $("btn-clear-iv-ref").addEventListener("click", () => {
+      saveManualIvRef("", "");
+      showToast("已清除自訂 52 週區間，恢復使用實測歷史 IV 樣本");
+      renderAll();
+    });
+
     document.querySelectorAll("[data-pick-strategy]").forEach((btn) => btn.addEventListener("click", () => { STATE.activeStrategy = btn.dataset.pickStrategy; STATE.selectedSpreadId = null; renderActiveTab(); }));
     document.querySelectorAll("[data-select-spread]").forEach((el) => {
       const pick = () => { STATE.selectedSpreadId = el.dataset.selectSpread; renderActiveTab(); };
@@ -1547,6 +1909,7 @@
 
   // Boot
   (async function boot() {
+    loadManualIvRef();
     bindStaticEvents();
     await detectRuntimeMode();
     await loadDatesAndSnapshot();

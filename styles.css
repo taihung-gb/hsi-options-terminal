@@ -757,3 +757,135 @@ tbody tr.selected td:first-child {
     padding: 8px 8px;
   }
 }
+
+/* Layer B: Buyer/Seller Decision Selector (IV Rank + Breakeven POP Gate) */
+.selector-panel {
+  border-color: rgba(168, 85, 247, 0.42);
+  background: linear-gradient(180deg, rgba(19, 31, 56, 0.92) 0%, rgba(15, 23, 42, 0.98) 100%);
+}
+
+.selector-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.selector-step {
+  background: #091121;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.selector-step-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #e2e8f0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.dir-btn-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dir-btn {
+  flex: 1 1 82px;
+  min-height: 32px;
+  padding: 4px 8px;
+  font-size: 12px;
+  background: #0b1324;
+  border: 1px solid var(--border-strong);
+  color: var(--muted);
+}
+
+.dir-btn.active-bull {
+  background: var(--call-bg);
+  border-color: var(--call);
+  color: #6ee7b7;
+}
+
+.dir-btn.active-neutral {
+  background: var(--warn-bg);
+  border-color: var(--warn);
+  color: #fde68a;
+}
+
+.dir-btn.active-bear {
+  background: var(--put-bg);
+  border-color: var(--put);
+  color: #fda4af;
+}
+
+.dir-btn.active-side {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+  color: #bae6fd;
+}
+
+.iv-meter-wrap {
+  position: relative;
+  height: 10px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(56, 189, 248, 0.35) 0%, rgba(56, 189, 248, 0.35) 30%, rgba(245, 158, 11, 0.35) 30%, rgba(245, 158, 11, 0.35) 50%, rgba(16, 185, 129, 0.35) 50%, rgba(16, 185, 129, 0.35) 100%);
+  border: 1px solid var(--border-strong);
+  margin: 4px 0 2px;
+}
+
+.iv-meter-pin {
+  position: absolute;
+  top: -3px;
+  width: 6px;
+  height: 14px;
+  border-radius: 3px;
+  background: #f8fafc;
+  box-shadow: 0 0 6px rgba(248, 250, 252, 0.85);
+  transform: translateX(-50%);
+}
+
+.iv-meter-scale {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.iv-manual-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+  border-top: 1px dashed var(--border);
+  padding-top: 6px;
+}
+
+.iv-manual-row input[type="number"] {
+  width: 68px;
+  padding: 3px 6px;
+  font-size: 11.5px;
+}
+
+.pop-pass {
+  color: var(--call);
+  font-weight: 600;
+}
+
+.pop-fail {
+  color: var(--put);
+  font-weight: 600;
+}
+
+@media (max-width: 1120px) {
+  .selector-steps {
+    grid-template-columns: 1fr;
+  }
+}

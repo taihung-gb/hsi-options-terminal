@@ -527,6 +527,10 @@ def scan_spreads(
                 "ev_analytical_pts": ev_scen,
                 "ev_analytical_risk": ev_scen / max_risk,
                 "fair_analytical": fair_scen,
+                "breakeven_pop": max_risk / (max_risk + max_profit),
+                "quick_pop": (net / width) if is_buyer else (1.0 - net / width),
+                "pop_edge": pop - (max_risk / (max_risk + max_profit)),
+                "take_profit_50_pts": (net * 0.5) if (not is_buyer) else None,
             }
         )
 
@@ -605,4 +609,69 @@ def compute_oi_walls(contracts: List[Dict[str, Any]], month_str: str, spot: floa
         "put_below_1000": put_1000_below,
         "below_defense_pct": below_defense_pct,
         "b_bull_bear_score": b_bull_bear_score,
+    }
+
+
+def compute_iv_rank(
+    current_iv: Optional[float],
+    iv_series: List[float],
+    manual_low: Optional[float] = None,
+    manual_high: Optional[float] = None,
+) -> Dict[str, Any]:
+    """
+    Layer B IV Rank & IV Percentile calculator (zero fabricated data):
+      - IV Rank = (Current IV - Low) / (High - Low) * 100
+      - IV Percentile = count(hist_iv < current_iv) / N * 100
+      - Side bias thresholds: < 30 => buyer (Debit), 30..50 => neutral, > 50 => seller (Credit)
+    """
+    valid = [float(v) for v in (iv_series or []) if v is not None and float(v) > 0]
+    sample_days = len(valid)
+    obs_low = min(valid) if valid else None
+    obs_high = max(valid) if valid else None
+
+    use_manual = (
+        manual_low is not None
+        and manual_high is not None
+        and float(manual_low) > 0
+        and float(manual_high) > float(manual_low)
+    )
+    low_iv = float(manual_low) if use_manual else obs_low
+    high_iv = float(manual_high) if use_manual else obs_high
+
+    iv_rank = None
+    if current_iv is not None and low_iv is not None and high_iv is not None:
+        if high_iv > low_iv:
+            iv_rank = max(0.0, min(100.0, (float(current_iv) - low_iv) / (high_iv - low_iv) * 100.0))
+
+    iv_percentile = None
+    if current_iv is not None and sample_days >= 2:
+        below = sum(1 for v in valid if v < float(current_iv))
+        iv_percentile = (below / sample_days) * 100.0
+
+    if iv_rank is None:
+        side_bias = "unknown"
+        side_label = "樣本不足／區間為 0（暫依方向＋EV把關）"
+    elif iv_rank < 30.0:
+        side_bias = "buyer"
+        side_label = "低 IV｜偏買方 Debit（博真郁動、贏多輸少）"
+    elif iv_rank <= 50.0:
+        side_bias = "neutral"
+        side_label = "中 IV｜買賣方皆可（嚴看方向與 EV）"
+    else:
+        side_bias = "seller"
+        side_label = "高 IV｜偏賣方 Credit 收租（食時間值、賺50%平倉）"
+
+    return {
+        "current_iv": float(current_iv) if current_iv is not None else None,
+        "sample_days": sample_days,
+        "is_full_year": sample_days >= 200 or use_manual,
+        "source_mode": "manual_52w" if use_manual else "observed",
+        "obs_low": obs_low,
+        "obs_high": obs_high,
+        "low_iv": low_iv,
+        "high_iv": high_iv,
+        "iv_rank": round(iv_rank, 1) if iv_rank is not None else None,
+        "iv_percentile": round(iv_percentile, 1) if iv_percentile is not None else None,
+        "side_bias": side_bias,
+        "side_label": side_label,
     }

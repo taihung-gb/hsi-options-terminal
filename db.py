@@ -10,10 +10,23 @@ Plus Layer B metadata table:
 import os
 import sqlite3
 from contextlib import contextmanager
+from statistics import median
 from typing import Dict, List, Optional, Any
 
 DEFAULT_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "hsi_options.db")
 MAX_RETENTION_DAYS = 25
+
+
+
+def _compute_atm_iv_for_month(contracts: List[Dict[str, Any]], month_str: Optional[str], spot: Optional[float]) -> Optional[float]:
+    if not month_str or spot is None or spot <= 0:
+        return None
+    cands = [c for c in contracts if c.get("month") == month_str and float(c.get("iv", 0) or 0) > 0]
+    if not cands:
+        return None
+    cands.sort(key=lambda c: (abs(int(c["strike"]) - float(spot)), int(c["strike"]), 0 if c["type"] == "C" else 1))
+    top4 = cands[:4]
+    return round(float(median([float(c["iv"]) for c in top4])), 2)
 
 
 class OptionsDB:
@@ -74,6 +87,15 @@ class OptionsDB:
                     spot_method TEXT,
                     atm_parity_spot REAL,
                     parity_sample_count INTEGER
+                );
+
+                CREATE TABLE IF NOT EXISTS iv_history (
+                    date TEXT PRIMARY KEY,
+                    spot_month TEXT NOT NULL,
+                    next_month TEXT,
+                    implied_spot REAL,
+                    spot_atm_iv REAL,
+                    next_atm_iv REAL
                 );
                 """
             )
@@ -141,6 +163,17 @@ class OptionsDB:
                         meta.get("parity_sample_count", 0),
                     ),
                 )
+
+            spot_atm_iv = _compute_atm_iv_for_month(contracts, spot_month, implied_spot)
+            next_atm_iv = _compute_atm_iv_for_month(contracts, next_month, implied_spot)
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO iv_history
+                    (date, spot_month, next_month, implied_spot, spot_atm_iv, next_atm_iv)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (date_str, spot_month, next_month, implied_spot, spot_atm_iv, next_atm_iv),
+            )
 
             if prune:
                 self._prune_old_days(conn, MAX_RETENTION_DAYS)
@@ -359,3 +392,71 @@ class OptionsDB:
             "net_oi_change": cum_oi_change,
             "max_volume": max_vol,
         }
+
+    def upsert_iv_history(
+        self,
+        date_str: str,
+        spot_month: str,
+        next_month: Optional[str],
+        implied_spot: Optional[float],
+        spot_atm_iv: Optional[float],
+        next_atm_iv: Optional[float],
+    ) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO iv_history
+                    (date, spot_month, next_month, implied_spot, spot_atm_iv, next_atm_iv)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (date_str, spot_month, next_month, implied_spot, spot_atm_iv, next_atm_iv),
+            )
+
+    def backfill_iv_history_from_snapshots(self) -> int:
+        """Ensure every stored snapshot in SQLite has a corresponding row in iv_history."""
+        snaps = self.list_snapshots()
+        updated = 0
+        for s in snaps:
+            full = self.get_snapshot(s["date"])
+            if not full:
+                continue
+            spot_atm_iv = _compute_atm_iv_for_month(full["contracts"], full["spot_month"], full["implied_spot"])
+            next_atm_iv = _compute_atm_iv_for_month(full["contracts"], full["next_month"], full["implied_spot"])
+            self.upsert_iv_history(
+                full["date"],
+                full["spot_month"],
+                full["next_month"],
+                full["implied_spot"],
+                spot_atm_iv,
+                next_atm_iv,
+            )
+            updated += 1
+        return updated
+
+    def get_iv_history(self, limit: int = 252, up_to_date: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Return chronological ATM IV history (oldest -> newest), up to `limit` trading days."""
+        with self.connect() as conn:
+            if up_to_date:
+                cur = conn.execute(
+                    """
+                    SELECT date, spot_month, next_month, implied_spot, spot_atm_iv, next_atm_iv
+                    FROM iv_history
+                    WHERE date <= ?
+                    ORDER BY date DESC
+                    LIMIT ?
+                    """,
+                    (up_to_date, limit),
+                )
+            else:
+                cur = conn.execute(
+                    """
+                    SELECT date, spot_month, next_month, implied_spot, spot_atm_iv, next_atm_iv
+                    FROM iv_history
+                    ORDER BY date DESC
+                    LIMIT ?
+                    """,
+                    (limit,),
+                )
+            rows = [dict(r) for r in cur.fetchall()]
+        rows.reverse()
+        return rows
