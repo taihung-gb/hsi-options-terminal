@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-HK">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HSI Options Quantitative Terminal｜HKEX 恒指期權盤後量化終端</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header Bar -->
+    <header class="top-bar" aria-label="終端機核心數據頂欄">
+      <div class="brand-block">
+        <div class="brand-title">
+          <span>HSI Options Quantitative Terminal</span>
+          <span class="badge badge-accent">HKEX 盤後量化終端</span>
+          <span class="badge badge-layer-b">A層鎖定＋B層標註</span>
+          <span class="badge" id="hdr-runtime-mode">偵測模式中…</span>
+        </div>
+        <div class="spot-sub">唯一真實來源：HKEX 每日市場報告 (O.Q.P.)｜只供量化研究、不構成投資建議</div>
+      </div>
+
+      <div class="spot-strip" id="header-metrics">
+        <div class="spot-box">
+          <div class="big-spot" id="hdr-spot">—</div>
+          <div class="spot-sub" id="hdr-spot-caliber">推算現價·Put-Call Parity、非即時現貨價</div>
+          <div class="spot-sub" id="hdr-spot-b-diff" style="color:#d8b4fe;"></div>
+        </div>
+        <div class="meta-grid">
+          <div class="meta-item">
+            <span class="lbl">即月 / DTE</span>
+            <span class="val mono" id="hdr-spot-month">—</span>
+          </div>
+          <div class="meta-item">
+            <span class="lbl">下月 / DTE</span>
+            <span class="val mono" id="hdr-next-month">—</span>
+          </div>
+          <div class="meta-item">
+            <span class="lbl">來源 / 狀態</span>
+            <span class="val" id="hdr-source">—</span>
+          </div>
+          <div class="meta-item">
+            <span class="lbl">已存交易日</span>
+            <span class="val mono" id="hdr-stored-days">0 日</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <label for="date-replay-select" style="position:absolute;left:-9999px;">歷史日期回放</label>
+        <select id="date-replay-select" aria-label="📅 歷史日期回放">
+          <option value="">📅 尚無歷史快照</option>
+        </select>
+        <button id="btn-sync-hkex" class="btn-primary" aria-label="更新 HKEX 數據">⟳ 更新數據</button>
+        <button id="btn-open-upload" aria-label="手動上傳 CSV JSON 或貼上 HKEX 原文">📤 上傳／匯入</button>
+        <button id="btn-open-gh-settings" title="設定 GitHub Actions 一鍵雲端觸發" aria-label="GitHub 雲端更新設定">⚙️ GitHub 更新</button>
+      </div>
+    </header>
+
+    <!-- Status Bar -->
+    <div id="status-bar" class="status-bar" role="status" aria-live="polite">
+      <span id="status-text">正在初始化數據源…</span>
+      <span id="status-right" class="mono">自動排程：GitHub Actions Mon–Fri 19:00 HKT</span>
+    </div>
+
+    <!-- 6 Main Tabs -->
+    <nav class="tabs-nav" role="tablist" aria-label="主要功能分頁">
+      <button class="tab-btn active" role="tab" aria-selected="true" data-tab="scanner" aria-label="分頁1 價差掃描器">1. 價差掃描器</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="compare" aria-label="分頁2 策略對比">2. 策略對比</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="uoa" aria-label="分頁3 大戶異動雷達">3. 🔥 大戶異動雷達</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="oi" aria-label="分頁4 OI阻力支撐">4. OI阻力支撐</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="ticket" aria-label="分頁5 執行指令單">5. 執行指令單</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="report" aria-label="分頁6 盤後報告">6. 🤖 盤後報告</button>
+    </nav>
+
+    <!-- Shared Controls Panel -->
+    <section id="shared-controls" class="controls-panel" aria-label="掃描器、策略對比與指令單共用控制">
+      <div class="controls-grid">
+        <div class="ctrl-field">
+          <label for="ctrl-preset">掃描預設（A層門檻）</label>
+          <select id="ctrl-preset" aria-label="掃描預設">
+            <option value="near">近價實戰</option>
+            <option value="balanced" selected>平衡實戰（預設）</option>
+            <option value="aggressive">進取</option>
+            <option value="all">全部（對照·含彩票型）</option>
+          </select>
+        </div>
+
+        <div class="ctrl-field">
+          <label for="ctrl-month">合約月份</label>
+          <select id="ctrl-month" aria-label="合約月份">
+            <option value="spot">即月</option>
+            <option value="next">下月</option>
+          </select>
+        </div>
+
+        <div class="ctrl-field">
+          <label for="ctrl-multiplier">交易標的</label>
+          <select id="ctrl-multiplier" aria-label="交易標的">
+            <option value="50" selected>大恒指 HSI ($50/點)</option>
+            <option value="10">小恒指 MHI ($10/點)</option>
+          </select>
+        </div>
+
+        <div class="ctrl-field">
+          <label for="ctrl-max-width">價差闊度上限（包含更窄組合）</label>
+          <select id="ctrl-max-width" aria-label="價差闊度上限">
+            <option value="200">上限 200 點</option>
+            <option value="400">上限 400 點（含 200/400）</option>
+            <option value="600" selected>上限 600 點（含 200/400/600）</option>
+            <option value="800">上限 800 點（含 ≤800）</option>
+            <option value="1000">上限 1,000 點（含 ≤1,000）</option>
+          </select>
+        </div>
+
+        <div class="ctrl-field">
+          <label for="ctrl-slippage">滑點緩衝（點·全組合計一次）</label>
+          <input id="ctrl-slippage" type="number" min="0" max="100" step="1" value="5" aria-label="滑點緩衝點數" />
+        </div>
+
+        <div class="ctrl-field">
+          <label for="ctrl-capital">賬戶本金 (HK$)</label>
+          <input id="ctrl-capital" type="number" min="10000" step="10000" value="200000" aria-label="賬戶本金港元" />
+        </div>
+
+        <div class="ctrl-field">
+          <label for="ctrl-risk-pct">單筆風險上限 (%)</label>
+          <input id="ctrl-risk-pct" type="number" min="0.5" max="20" step="0.5" value="2" aria-label="單筆風險上限百分比" />
+        </div>
+
+        <div class="ctrl-field" style="grid-column: span 2;">
+          <label for="ctrl-spot-slider">
+            參考現價覆寫：<span id="spot-slider-val" class="mono text-warn">—</span>
+            <span id="spot-override-tag" class="badge badge-warn" style="display:none;margin-left:4px;">已覆寫（不影響盤後報告）</span>
+          </label>
+          <div class="ctrl-inline">
+            <input id="ctrl-spot-slider" type="range" min="-1500" max="1500" step="10" value="0" style="flex:1;" aria-label="參考現價偏移滑桿" />
+            <button id="btn-reset-spot" class="btn-sm" aria-label="重設參考現價為 Parity 推算值">重設</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Deep POP/EV Scenario Bar -->
+      <div class="scenario-bar" aria-label="POP與EV深度運算情景">
+        <strong class="text-accent">🧮 POP/EV 深度運算情景：</strong>
+        <div class="ctrl-inline">
+          <label for="ctrl-shift" class="text-muted">預期到期偏移</label>
+          <input id="ctrl-shift" type="range" min="-1000" max="1000" step="50" value="0" aria-label="預期到期偏移滑桿" />
+          <span id="shift-val" class="mono" style="min-width:66px;text-align:right;">0 點</span>
+        </div>
+        <div class="ctrl-inline">
+          <label for="ctrl-iv-adj" class="text-muted">IV 情景調整</label>
+          <select id="ctrl-iv-adj" aria-label="IV情景調整">
+            <option value="-5">-5 pp</option>
+            <option value="-3">-3 pp</option>
+            <option value="-2">-2 pp</option>
+            <option value="-1">-1 pp</option>
+            <option value="0" selected>0 pp（市場IV）</option>
+            <option value="1">+1 pp</option>
+            <option value="2">+2 pp</option>
+            <option value="3">+3 pp</option>
+            <option value="5">+5 pp</option>
+          </select>
+        </div>
+        <button id="btn-reset-scenario" class="btn-sm" aria-label="重設情景為0和0">重設情景 (0/0)</button>
+        <div class="scenario-note">
+          平唔等於抵：平價組合通常POP低；預設0/0即無方向預期、用市場IV，EV接近公平價扣滑點；EV係模型期望，唔係保證。
+        </div>
+      </div>
+
+      <!-- Active Preset Threshold + Expected Move Strip -->
+      <div class="preset-summary-bar" id="preset-summary-bar">
+        <span id="preset-threshold-text">—</span>
+        <span id="expected-move-text" class="mono text-accent">—</span>
+      </div>
+    </section>
+
+    <!-- Main Dynamic Tab Workspace -->
+    <main id="tab-content" aria-live="polite"></main>
+
+    <!-- Footer with Full Methodology & Disclaimers -->
+    <footer class="app-footer" aria-label="方法口徑與免責聲明">
+      <div><strong>方法口徑與數據紀律聲明（Layer A 鎖定）：</strong></div>
+      <div>
+        1. <strong>價格口徑</strong>：全部期權價格採用 HKEX 每日市場報告（<code>hsioYYMMDD.htm</code>）盤後結算價 <strong>O.Q.P.</strong>，並非即時可成交買賣盤價（Bid/Ask）；所有數字 100% 源自已載入數據，絕無示範或虛構數據。<br/>
+        2. <strong>推算現價</strong>：Put-Call Parity（<code>S ≈ K + Call_OQP − Put_OQP</code>，忽略短期折現），取即月 <code>|C−P|</code> 最小 7 個行權價估算值之中位數並四捨五入，非即時現貨價；盤後報告固定使用 Parity 推算值。<br/>
+        3. <strong>到期日與波幅模型</strong>：到期日為合約月份最後營業日前一個營業日（只避週末、未計香港公眾假期，屬估算）；DTE 為曆日差、<code>T = DTE / 365</code>；ATM IV 取距現價最近 4 張 <code>IV &gt; 0</code> 合約之中位數，<code>1SD = 現價 × ATM IV × √(DTE/365)</code>；POP 與 EV 採用 Black-Scholes 對數常態模型與 <code>z ∈ [-6, 6]</code> 1,200 步梯形積分（及等價解析解）。<br/>
+        4. <strong>排名公式</strong>：<code>調整後性價比 = POP × min(R/R, 3) × 流動性系數</code>（弱腿成交 ≥100張=1.00、≥50張=0.95、≥20張=0.90、≥5張=0.85、其餘=0.80）。<br/>
+        5. <strong>風險聲明</strong>：本終端只供量化研究與策略結構分析，不構成任何投資建議，不保證任何盈利，亦不得將盤後 OI／成交結構解讀為大戶或發行商確切意圖。
+      </div>
+    </footer>
+  </div>
+
+  <!-- Upload / Import Modal (CSV, JSON & Layer B Raw HKEX Paste — works both Locally AND on GitHub Pages!) -->
+  <div id="upload-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="upload-modal-title">
+    <div class="modal-dialog">
+      <div class="panel-header">
+        <div class="panel-title" id="upload-modal-title">📤 手動匯入數據（CSV / JSON / HKEX 報告原文）</div>
+        <button id="btn-close-upload" class="btn-sm" aria-label="關閉匯入視窗">✕ 關閉</button>
+      </div>
+      <div class="subtabs">
+        <button class="subtab-btn active" data-import-mode="csvjson">CSV / JSON 檔案或貼上</button>
+        <button class="subtab-btn" data-import-mode="hkexraw">【B層增強】貼上 HKEX 報告原文</button>
+      </div>
+
+      <div id="import-csvjson-pane">
+        <p class="text-muted" style="margin-top:0;">
+          必要欄位：<code>date,month,strike,type,oqp,iv,volume,oi,oi_change</code><br/>
+          JSON 支援陣列 <code>[...]</code> 或 <code>{"rows": [...]}</code>；月份支援 <code>DEC-26</code>、<code>DEC26</code>、<code>2026-12</code>、<code>202612</code>；同日期匯入覆寫舊快照、來源標 <code>upload</code>（GitHub Pages 模式下直接於瀏覽器解析並暫存於本機，無須後端）。
+        </p>
+        <div class="ctrl-field" style="margin-bottom:8px;">
+          <label for="file-upload-input">選擇本機 CSV / JSON 檔案</label>
+          <input id="file-upload-input" type="file" accept=".csv,.json,.txt" aria-label="選擇CSV或JSON檔案" />
+        </div>
+        <div class="ctrl-field">
+          <label for="csvjson-textarea">或直接貼上 CSV / JSON 內容</label>
+          <textarea id="csvjson-textarea" rows="8" placeholder="date,month,strike,type,oqp,iv,volume,oi,oi_change&#10;2026-12-18,DEC-26,22000,C,310,13.0,520,3246,120"></textarea>
+        </div>
+        <div style="margin-top:10px;display:flex;gap:8px;justify-content:flex-end;">
+          <button id="btn-clear-local-uploads" class="btn-sm">清除瀏覽器暫存上傳</button>
+          <button id="btn-submit-csvjson" class="btn-primary">匯入並覆寫同日期快照</button>
+        </div>
+      </div>
+
+      <div id="import-hkexraw-pane" style="display:none;">
+        <p class="text-muted" style="margin-top:0;">
+          直接從 <code>https://www.hkex.com.hk/eng/stat/dmstat/dayrpt/hsioYYMMDD.htm</code> 全選複製（或貼上 <code>&lt;PRE&gt;</code> 原文），系統將自動解析並產生匯入校驗報告。
+        </p>
+        <div class="ctrl-field" style="margin-bottom:8px;">
+          <label for="hkex-raw-date">交易日期（可留空由原文自動識別，若無法識別請填 YYYY-MM-DD）</label>
+          <input id="hkex-raw-date" type="date" aria-label="交易日期覆寫" />
+        </div>
+        <div class="ctrl-field">
+          <label for="hkex-raw-textarea">貼上 HKEX 每日市場報告原文</label>
+          <textarea id="hkex-raw-textarea" rows="9" placeholder="DEC-26 22000 C ...（完整17個數字欄位，至少50行）"></textarea>
+        </div>
+        <div style="margin-top:10px;display:flex;gap:8px;justify-content:flex-end;">
+          <button id="btn-submit-hkexraw" class="btn-primary">解析並匯入 HKEX 原文</button>
+        </div>
+      </div>
+
+      <div id="import-result-box" style="margin-top:10px;"></div>
+    </div>
+  </div>
+
+  <!-- GitHub Actions Remote Trigger Modal (for GitHub Pages mode) -->
+  <div id="gh-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="gh-modal-title">
+    <div class="modal-dialog">
+      <div class="panel-header">
+        <div class="panel-title" id="gh-modal-title">⚙️ GitHub Pages 自動＋手動雲端更新設定</div>
+        <button id="btn-close-gh" class="btn-sm" aria-label="關閉設定視窗">✕ 關閉</button>
+      </div>
+      <div class="alert alert-accent" style="margin-top:0;">
+        <strong>免設定用法：</strong>GitHub Actions 會於逢星期一至五 <strong>19:00 HKT</strong> 自動抓取 HKEX 並更新網站；你亦可隨時到 GitHub 倉庫的 <strong>Actions → Daily HKEX HSI Options Fetch → Run workflow</strong> 手動觸發。<br/>
+        <strong>進階一鍵觸發（選填）：</strong>如希望直接喺網頁內（包括手機／iPad）按「⟳ 更新數據」即刻觸發 GitHub Actions 抓取最新 HKEX 報告，只需填寫以下倉庫名及 Fine-grained Token（僅存於你嘅瀏覽器 <code>localStorage</code>，絕不上傳至伺服器）。
+      </div>
+      <div class="controls-grid" style="margin-top:10px;">
+        <div class="ctrl-field">
+          <label for="gh-owner">GitHub 用戶名 (Owner)</label>
+          <input id="gh-owner" type="text" placeholder="例如：wang-quant" />
+        </div>
+        <div class="ctrl-field">
+          <label for="gh-repo">倉庫名稱 (Repository)</label>
+          <input id="gh-repo" type="text" placeholder="例如：hsi-options-terminal" />
+        </div>
+      </div>
+      <div class="ctrl-field" style="margin-top:8px;">
+        <label for="gh-token">Fine-grained Personal Access Token（僅需 Actions: Read & Write 權限）</label>
+        <input id="gh-token" type="password" placeholder="github_pat_..." />
+      </div>
+      <div style="margin-top:12px;display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center;">
+        <a id="gh-actions-link" href="#" target="_blank" rel="noopener" class="badge badge-accent" style="text-decoration:none;padding:6px 10px;display:none;">🔗 打開 GitHub Actions 頁面手動執行</a>
+        <div style="display:flex;gap:8px;margin-left:auto;">
+          <button id="btn-save-gh-cfg" class="btn-sm">儲存設定</button>
+          <button id="btn-dispatch-gh-normal" class="btn-primary">▶ 立即雲端抓取最新數據</button>
+          <button id="btn-dispatch-gh-backfill" class="btn-warn">▶ 強制 20 日回填</button>
+        </div>
+      </div>
+      <div id="gh-dispatch-status" style="margin-top:10px;"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="./quant.js"></script>
+  <script src="./charts.js"></script>
+  <script src="./report.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

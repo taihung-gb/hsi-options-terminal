@@ -1,0 +1,55 @@
+name: Daily HKEX HSI Options Fetch (19:00 HKT)
+
+on:
+  schedule:
+    # 香港時間 19:00 HKT = 11:00 UTC，逢星期一至星期五自動執行
+    - cron: "0 11 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      backfill:
+        description: "強制掃描並回填 20 個交易日（首次部署建議選 true）"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: hkex-options-sync
+  cancel-in-progress: false
+
+jobs:
+  fetch-hkex:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Fetch HKEX HSI Options & Export Static JSON
+        run: |
+          if [ "${{ github.event.inputs.backfill }}" = "true" ]; then
+            python fetch_daily.py --backfill
+          else
+            python fetch_daily.py
+          fi
+
+      - name: Commit & Push Updated Data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -n "$(git status --porcelain data/)" ]; then
+            git add data/
+            git commit -m "chore(data): HKEX HSI options sync $(date -u +'%Y-%m-%d %H:%M UTC')"
+            git push
+          else
+            echo "No new HKEX data changes to commit."
+          fi
