@@ -1,6 +1,6 @@
 {
-  "updated_at": "2026-12-24 19:40:33 HKT",
-  "count": 22,
+  "updated_at": "2026-12-25 01:08:53 HKT",
+  "count": 23,
   "max_window": 252,
   "records": [
     {
@@ -178,6 +178,14 @@
       "implied_spot": 22577.0,
       "spot_atm_iv": 13.0,
       "next_atm_iv": 16.0
+    },
+    {
+      "date": "2026-12-24",
+      "spot_month": "DEC-26",
+      "next_month": "JAN-27",
+      "implied_spot": 22710.0,
+      "spot_atm_iv": 12.5,
+      "next_atm_iv": 16.5
     }
   ]
 }
